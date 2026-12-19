@@ -1,0 +1,19 @@
+# ことば算の設定。相対パスはカレントディレクトリ（プロジェクト直下）基準。
+# モデルのパスは環境変数 KOTOBZAN_MODEL_DIR でも上書きできる。
+# 旧ゲーム用: KOTOBZAN_TOPICS_FILE / KOTOBZAN_THRESHOLD / KOTOBZAN_VOCAB_LIMIT
+
+[model]
+# words.json と matrix.npy を置いたディレクトリ（または .npz ファイル1つ）。
+# 差し替えるときはここを別モデルのディレクトリにするだけでよい。
+dir = "data/wiki_1m_stop2"
+
+[game]
+# 旧ゲーム（お題当て）用。今のクイズでは使いません。
+# 正解とみなす順位のしきい値（rank <= この値で正解）
+answer_rank_threshold = 3
+
+# お題リスト（1行1語、# 以降はコメント）
+topics_file = "config/topics.txt"
+
+# 一致率の式の分母に使う語彙数。省略時は len(words)（モデルの語彙数）。
+# vocab_limit = 50000

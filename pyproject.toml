@@ -1,0 +1,33 @@
+[project]
+name = "kotobazan"
+version = "0.1.0"
+description = "ことば算: 式の答えを当てる Discord Bot"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.24",
+    "discord.py>=2.4",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+# モデル変換スクリプト (scripts/build_model.py) でのみ使う。Bot 本体は不要。
+build = [
+    "sudachipy>=0.7",
+    "sudachidict_core",
+]
+dev = ["pytest>=8"]
+
+[project.scripts]
+kotobazan = "kotobazan.bot:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
