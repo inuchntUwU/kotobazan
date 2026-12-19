@@ -227,8 +227,8 @@ def test_min_answer_rank_keeps_generation_when_answer_is_rare(words, mat):
         min_answer_rank=3,
     )
     game.new_problem(1)
-    terms = {game.new_problem(1).terms for _ in range(10)}
-    assert ("near", "far") in terms
+    terms = {tuple(sorted(game.new_problem(1).terms)) for _ in range(10)}
+    assert ("far", "near") in terms
 
 
 def test_is_ambiguous_kana():
@@ -239,3 +239,89 @@ def test_is_ambiguous_kana():
     assert not is_ambiguous_kana("はじめ")
     assert not is_ambiguous_kana("川")
     assert not is_ambiguous_kana("ab")
+
+
+@pytest.fixture
+def sub_quiz() -> QuizGame:
+    # (A - B) + 共通方向(A + B) が X の向きになる。N は A + B の方向で、答えにならない。
+    words = ["A", "B", "X", "N", "Y"]
+    mat = normalise(
+        [
+            [1.0, 0.0],           # A
+            [0.0, 1.0],           # B
+            [0.707, -0.707],      # X = A - B の向き
+            [0.707, 0.707],       # N = A + B の向き
+            [-1.0, 0.0],          # Y
+        ]
+    )
+    return QuizGame(
+        words,
+        mat,
+        seed_problems=[("A", "B")],
+        rng=random.Random(0),
+        min_similarity=0.0,
+        accept_margin=0.12,
+        hub_limit=5,
+        common_limit=5,
+        top_word_limit=5,
+        min_answer_rank=0,
+        exclude_ascii=False,
+        kanji2_only=False,
+        operators=("-",),
+    )
+
+
+def test_subtraction_problem_uses_seed_and_minus(sub_quiz):
+    problem = sub_quiz.new_problem(1)
+    assert problem.operator == "-"
+    assert problem.terms == ("A", "B")
+    assert problem.display == "A - B"
+    assert problem.top_word == "X"
+    assert problem.top_similarity == pytest.approx(0.8165, abs=1e-3)
+    assert problem.accept_similarity == pytest.approx(0.7665, abs=1e-3)
+
+
+def test_subtraction_accepts_completion_answer(sub_quiz):
+    sub_quiz.new_problem(1)
+    outcome = sub_quiz.evaluate(1, "X")
+    assert outcome.correct is True
+    assert outcome.similarity == pytest.approx(0.8165, abs=1e-3)
+
+
+def test_subtraction_rejects_unrelated_answer(sub_quiz):
+    sub_quiz.new_problem(1)
+    outcome = sub_quiz.evaluate(1, "N")
+    assert outcome.correct is False
+
+
+def test_subtraction_rejects_operands(sub_quiz):
+    sub_quiz.new_problem(1)
+    with pytest.raises(OperandAnswerError):
+        sub_quiz.evaluate(1, "A")
+
+
+def test_subtraction_weak_seed_stays_solvable(sub_quiz):
+    # 1 位が下限 0.75 より弱い問題でも、その語だけは正解にできる。
+    weak = QuizGame(
+        sub_quiz.words,
+        sub_quiz.mat,
+        seed_problems=[("Y", "B")],
+        rng=random.Random(0),
+        min_similarity=0.0,
+        hub_limit=5,
+        common_limit=5,
+        top_word_limit=5,
+        min_answer_rank=0,
+        exclude_ascii=False,
+        kanji2_only=False,
+        operators=("-",),
+    )
+    problem = weak.new_problem(1)
+    assert problem.top_similarity < 0.75
+    assert problem.accept_similarity == pytest.approx(problem.top_similarity)
+    assert weak.evaluate(1, problem.top_word).correct is True
+
+
+def test_operators_reject_unknown_symbol(words, mat):
+    with pytest.raises(ValueError):
+        QuizGame(words, mat, operators=("*",))

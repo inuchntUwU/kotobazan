@@ -34,11 +34,10 @@ NEAR_MARGIN = 0.15  # 正解ラインからこの差までを「おしい」と�
 
 
 def format_problem(problem) -> str:
-    a, b = problem.terms
     return (
         f"🧩 **第{problem.number}問**\n"
-        f"**{a} + {b} = ?**\n"
-        "漢字2文字の熟語をそのまま送るか、`/answer kotoba:ことば` で答えてね。"
+        f"**{problem.display} = ?**\n"
+        "答えは漢字2文字の熟語を、そのままチャンネルに送ってね。"
     )
 
 
@@ -288,9 +287,13 @@ def main() -> None:
         f" / RSS {rss:.0f} MB" if rss is not None else "",
     )
 
-    quiz = QuizGame(words, mat)
+    operators = tuple(
+        op for op in os.environ.get("QUIZ_OPERATORS", "+-") if op in "+-"
+    ) or ("+",)
+    quiz = QuizGame(words, mat, operators=operators)
     log.info(
-        "クイズ設定: 似ている度の下限 %.2f / 上限からの許容幅 %.2f",
+        "クイズ設定: 演算子 %s / 似ている度の下限 %.2f / 上限からの許容幅 %.2f",
+        "".join(operators),
         quiz.min_similarity,
         quiz.accept_margin,
     )

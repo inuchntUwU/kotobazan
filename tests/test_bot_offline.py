@@ -45,7 +45,7 @@ class FakeInteraction:
         self.followup = FakeFollowup()
 
 
-def make_quiz() -> QuizGame:
+def make_quiz(operators: tuple[str, ...] = ("+",)) -> QuizGame:
     words = ["a", "b", "c", "near", "far", "x", "y", "z"]
     mat = np.asarray(
         [
@@ -73,6 +73,7 @@ def make_quiz() -> QuizGame:
         top_word_limit=8,
         exclude_ascii=False,
         kanji2_only=False,
+        operators=operators,
     )
 
 
@@ -89,6 +90,16 @@ def test_quiz_posts_public_problem_after_defer():
     assert ephemeral is False
     assert "第1問" in content
     assert "a + b = ?" in content
+
+
+def test_quiz_posts_subtraction_problem():
+    quiz = make_quiz(operators=("-",))
+    itx = FakeInteraction()
+
+    asyncio.run(handle_quiz(itx, quiz))
+
+    content, _ = itx.followup.sent[0]
+    assert "a - b = ?" in content
 
 
 def test_reveal_shows_answer():
@@ -181,6 +192,7 @@ def test_help_text_fits_discord_limit():
     assert "/quiz" in HELP_TEXT
     assert "/answer" in HELP_TEXT
     assert "漢字2文字" in HELP_TEXT
+    assert "引き算" in HELP_TEXT
 
 
 def test_format_problem_and_answer():

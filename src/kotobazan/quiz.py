@@ -1,6 +1,6 @@
 """ことば算クイズ: 式の答えを当てるゲーム。
 
-`A + B = ?` という問題を出し、プレイヤーが送ったことばのベクトルが
+`A + B = ?` や `A - B = ?` という問題を出し、プレイヤーが送ったことばのベクトルが
 式のベクトルに十分近ければ正解とする。完全一致ではないので、
 「ドナルド・トランプ」のような言い換えも、近ければ正解になる。
 
@@ -19,6 +19,8 @@ import numpy as np
 
 MAX_ANSWER_CHARS = 40
 MAX_ANSWER_TERMS = 4
+# float32 の行列積と float64 の判定で最下位ビットがずれるので、判定にだけ余裕を持たせる。
+SIMILARITY_EPSILON = 1e-6
 
 # 「ドナルド・トランプ」のような組み合わせを 1 つの答えとして扱う。
 _SEPARATORS = re.compile(r"[・･·+＋/／、,，\s]+")
@@ -40,6 +42,15 @@ MIN_ANSWER_RANK = 1_000
 # 制約が強いので、試行を増やさないと seed に戻る回数が増える（実測 60→150 で 82%→98%）。
 MAX_GENERATION_ATTEMPTS = 150
 PAIRS_PER_HUB = 25
+
+# --- 引き算（A - B = ?）の調整値 ---
+# 差ベクトル A - B 単体の近傍はノイズになる（実測: 1 位でも類似度 0.2〜0.3）。
+# そこで共通方向 c = 正規化(A + B) を差に足し、クラスタへ戻した
+#   v = 正規化((A - B) + c)
+# を式のベクトルにして、その近傍を答えにする。
+SUB_MIN_TOP_SIMILARITY = 0.75  # 問題として成立する下限（近傍ペアの約 15% が通過）
+SUB_ACCEPT_MARGIN = 0.05  # 正解ラインは 1 位からこの差まで
+SUB_MIN_ACCEPT = 0.60  # 下限。でたらめな答えの最大は実測 0.43 だった
 
 # 英字・数字を含む語（First, 10th, JST など）は出題に使わない。
 _ASCII_RE = re.compile(r"[A-Za-z0-9]")
@@ -118,12 +129,13 @@ class ActiveProblem:
     top_word: str
     top_similarity: float
     accept_similarity: float
+    operator: str = "+"
     attempts: int = 0
     solved: bool = False
 
     @property
     def display(self) -> str:
-        return f"{self.terms[0]} + {self.terms[1]}"
+        return f"{self.terms[0]} {self.operator} {self.terms[1]}"
 
 
 @dataclass(frozen=True)
@@ -155,6 +167,10 @@ class QuizGame:
         min_answer_rank: int = MIN_ANSWER_RANK,
         exclude_ascii: bool = EXCLUDE_ASCII,
         kanji2_only: bool = KANJI2_ONLY,
+        operators: tuple[str, ...] = ("+",),
+        sub_min_top_similarity: float = SUB_MIN_TOP_SIMILARITY,
+        sub_accept_margin: float = SUB_ACCEPT_MARGIN,
+        sub_min_accept: float = SUB_MIN_ACCEPT,
     ) -> None:
         if mat.ndim != 2 or mat.shape[0] != len(words):
             raise ValueError("words と行列の形が一致しません。")
@@ -170,6 +186,14 @@ class QuizGame:
         self.min_answer_rank = max(0, int(min_answer_rank))
         self.exclude_ascii = bool(exclude_ascii)
         self.kanji2_only = bool(kanji2_only)
+
+        valid_operators = tuple(op for op in operators if op in ("+", "-"))
+        if not valid_operators:
+            raise ValueError("operators には '+' か '-' を1つ以上指定してください。")
+        self.operators = valid_operators
+        self.sub_min_top_similarity = float(sub_min_top_similarity)
+        self.sub_accept_margin = float(sub_accept_margin)
+        self.sub_min_accept = float(sub_min_accept)
 
         seeds = seed_problems if seed_problems is not None else SEED_PROBLEMS
         self._seed_problems = [
@@ -190,10 +214,10 @@ class QuizGame:
         with self._lock:
             number = self._numbers.get(guild_id, 0) + 1
             self._numbers[guild_id] = number
-            terms = self._choose_terms(guild_id, number)
-            problem = self._make_problem(number, terms)
-            self._problems[guild_id] = problem
             recent = self._recent.setdefault(guild_id, [])
+            operator, terms = self._choose_problem(guild_id, number)
+            problem = self._make_problem(number, terms, operator)
+            self._problems[guild_id] = problem
             recent.append(tuple(sorted(terms)))
             del recent[:-30]
             return problem
@@ -213,7 +237,7 @@ class QuizGame:
             problem = self._problems.get(guild_id)
         if problem is None:
             return []
-        sims = self.mat @ problem.vector
+        sims = self._scores(problem)
         for term in problem.terms:
             index = self.word_index.get(term)
             if index is not None:
@@ -235,15 +259,28 @@ class QuizGame:
         with self._lock:
             return self._problems.get(guild_id)
 
-    def _choose_terms(self, guild_id: int, number: int) -> tuple[str, str]:
+    def _choose_problem(self, guild_id: int, number: int) -> tuple[str, tuple[str, str]]:
+        """(演算子, 式の2語) を決める。"""
+        operator = self._rng.choice(self.operators)
         if number == 1 and self._seed_problems:
-            return self._seed_problems[0]
+            return operator, self._seed_problems[0]
 
         recent = self._recent.setdefault(guild_id, [])
+        if operator == "-":
+            generated = self._generate_sub_terms(recent)
+            if generated is not None:
+                return "-", generated
+            # 引き算で作れないときは足し算に戻す。引き算だけの指定なら seed に落とす。
+            if "+" not in self.operators:
+                return "-", self._fallback_terms(recent)
+            operator = "+"
+
         generated = self._generate_terms(recent)
         if generated is not None:
-            return generated
+            return "+", generated
+        return "+", self._fallback_terms(recent)
 
+    def _fallback_terms(self, recent: list[tuple[str, str]]) -> tuple[str, str]:
         # 自動生成に失敗したら seed から選ぶ（直近と同じものは避ける）。
         for seed in self._seed_problems:
             if tuple(sorted(seed)) not in recent:
@@ -251,6 +288,32 @@ class QuizGame:
         if self._seed_problems:
             return self._seed_problems[0]
         raise QuizError("問題を作れませんでした。少し待ってからもう一度試してね。")
+
+    def _operands_ok(self, a: int, b: int, recent: list[tuple[str, str]]) -> bool:
+        wa, wb = self.words[a], self.words[b]
+        if len(wa) < 2 or len(wb) < 2:
+            # 「庫」「士」のような 1 文字語は接尾辞として混ざりやすい。
+            return False
+        if wa in wb or wb in wa:
+            return False
+        if self.exclude_ascii and (_ASCII_RE.search(wa) or _ASCII_RE.search(wb)):
+            return False
+        if is_ambiguous_kana(wa) or is_ambiguous_kana(wb):
+            return False
+        if self.kanji2_only and not (_KANJI2_RE.match(wa) and _KANJI2_RE.match(wb)):
+            return False
+        if tuple(sorted((wa, wb))) in recent:
+            return False
+        return float(self.mat[a] @ self.mat[b]) <= MAX_OPERAND_SIMILARITY
+
+    def _answer_ok(self, word: str) -> bool:
+        if self.exclude_ascii and _ASCII_RE.search(word):
+            return False
+        if is_ambiguous_kana(word):
+            return False
+        if self.kanji2_only and not _KANJI2_RE.match(word):
+            return False
+        return True
 
     def _generate_terms(self, recent: list[tuple[str, str]]) -> tuple[str, str] | None:
         for _ in range(MAX_GENERATION_ATTEMPTS):
@@ -260,25 +323,7 @@ class QuizGame:
                 continue
             for _ in range(PAIRS_PER_HUB):
                 a, b = self._rng.sample(neighbours, 2)
-                wa, wb = self.words[a], self.words[b]
-                if len(wa) < 2 or len(wb) < 2:
-                    # 「庫」「士」のような 1 文字語は接尾辞として混ざりやすい。
-                    continue
-                if wa in wb or wb in wa:
-                    continue
-                if self.exclude_ascii and (
-                    _ASCII_RE.search(wa) or _ASCII_RE.search(wb)
-                ):
-                    continue
-                if is_ambiguous_kana(wa) or is_ambiguous_kana(wb):
-                    continue
-                if self.kanji2_only and not (
-                    _KANJI2_RE.match(wa) and _KANJI2_RE.match(wb)
-                ):
-                    continue
-                if tuple(sorted((wa, wb))) in recent:
-                    continue
-                if float(self.mat[a] @ self.mat[b]) > MAX_OPERAND_SIMILARITY:
+                if not self._operands_ok(a, b, recent):
                     continue
 
                 vector = self.mat[a] + self.mat[b]
@@ -297,14 +342,51 @@ class QuizGame:
                     continue
                 if top >= self.top_word_limit or top < self.min_answer_rank:
                     continue
-                if self.exclude_ascii and _ASCII_RE.search(self.words[top]):
+                if not self._answer_ok(self.words[top]):
                     continue
-                if is_ambiguous_kana(self.words[top]):
-                    continue
-                if self.kanji2_only and not _KANJI2_RE.match(self.words[top]):
-                    continue
-                return wa, wb
+                return self.words[a], self.words[b]
         return None
+
+    def _generate_sub_terms(self, recent: list[tuple[str, str]]) -> tuple[str, str] | None:
+        """引き算の問題になる 2 語を探す。"""
+        for _ in range(MAX_GENERATION_ATTEMPTS):
+            hub = self._rng.randrange(self.hub_limit)
+            neighbours = self._neighbours(hub)
+            if len(neighbours) < 5:
+                continue
+            for _ in range(PAIRS_PER_HUB):
+                a, b = self._rng.sample(neighbours, 2)
+                if not self._operands_ok(a, b, recent):
+                    continue
+                sims = self._sub_scores(a, b)
+                sims[a] = -np.inf
+                sims[b] = -np.inf
+                top = int(np.argmax(sims))
+                if float(sims[top]) < self.sub_min_top_similarity:
+                    continue
+                if top >= self.top_word_limit or top < self.min_answer_rank:
+                    continue
+                if not self._answer_ok(self.words[top]):
+                    continue
+                return self.words[a], self.words[b]
+        return None
+
+    def _sub_vector(self, a: int, b: int) -> np.ndarray:
+        """引き算の式のベクトル ``正規化((A - B) + c)``（c = 正規化(A + B)）。"""
+        va, vb = self.mat[a], self.mat[b]
+        common = va + vb
+        common_norm = float(np.linalg.norm(common))
+        common = common / common_norm if common_norm > 0.0 else np.zeros_like(common)
+
+        vector = (va - vb) + common
+        norm = float(np.linalg.norm(vector))
+        if norm == 0.0:
+            raise QuizError("式のベクトルがゼロになりました。もう一度試してね。")
+        return vector / norm
+
+    def _sub_scores(self, a: int, b: int) -> np.ndarray:
+        """引き算の式のベクトルとのコサイン。"""
+        return self.mat @ self._sub_vector(a, b)
 
     def _neighbours(self, index: int) -> list[int]:
         cached = self._neighbours_cache.get(index)
@@ -320,21 +402,33 @@ class QuizGame:
         self._neighbours_cache[index] = neighbours
         return neighbours
 
-    def _make_problem(self, number: int, terms: tuple[str, str]) -> ActiveProblem:
+    def _make_problem(
+        self, number: int, terms: tuple[str, str], operator: str = "+"
+    ) -> ActiveProblem:
         a = self.word_index[terms[0]]
         b = self.word_index[terms[1]]
-        vector = self.mat[a] + self.mat[b]
-        norm = float(np.linalg.norm(vector))
-        if norm == 0.0:
-            raise QuizError("式のベクトルがゼロになりました。もう一度試してね。")
-        vector = vector / norm
+        if operator == "-":
+            vector = self._sub_vector(a, b)
+        else:
+            vector = self.mat[a] + self.mat[b]
+            norm = float(np.linalg.norm(vector))
+            if norm == 0.0:
+                raise QuizError("式のベクトルがゼロになりました。もう一度試してね。")
+            vector = vector / norm
 
         sims = self.mat @ vector
         sims[a] = -np.inf
         sims[b] = -np.inf
         top = int(np.argmax(sims))
         top_similarity = float(sims[top])
-        accept = max(self.min_similarity, top_similarity - self.accept_margin)
+        if operator == "-":
+            # seed のように弱い問題でも、1 位の語だけは正解にする（下限で詰まないように）。
+            accept = min(
+                top_similarity,
+                max(self.sub_min_accept, top_similarity - self.sub_accept_margin),
+            )
+        else:
+            accept = max(self.min_similarity, top_similarity - self.accept_margin)
         return ActiveProblem(
             number=number,
             terms=terms,
@@ -342,7 +436,12 @@ class QuizGame:
             top_word=self.words[top],
             top_similarity=top_similarity,
             accept_similarity=accept,
+            operator=operator,
         )
+
+    def _scores(self, problem: ActiveProblem) -> np.ndarray:
+        """答えの候補ごとのコサイン。"""
+        return self.mat @ problem.vector
 
     # --- 答えの判定 -------------------------------------------------------
     def evaluate(self, guild_id: int, text: str) -> AnswerOutcome:
@@ -360,7 +459,7 @@ class QuizGame:
             vector = self._answer_vector(tokens)
             similarity = float(vector @ problem.vector)
             problem.attempts += 1
-            correct = similarity >= problem.accept_similarity
+            correct = similarity >= problem.accept_similarity - SIMILARITY_EPSILON
             if correct:
                 problem.solved = True
             return AnswerOutcome(
