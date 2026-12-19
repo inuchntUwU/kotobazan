@@ -58,17 +58,12 @@ Bot が `A + B = ?` という問題を自動で作り、プレイヤーが漢字
 
 ```
 config/config.toml     設定（モデルのパス）
-config/topics.txt      旧ゲーム（お題当て）のお題リスト。今は未使用
 src/kotobazan/
   bot.py               Discord の入口（/quiz、/answer、/help、投稿の拾い上げ）
   quiz.py              問題の自動生成・答えの判定（Discord 非依存）
   model.py             load_model()（モデル形式を知っている唯一の場所）
   config.py            設定の読み込み
   help_text.py         /help の文面
-  expression.py        旧ゲームの式パーサ。今は未使用
-  game.py              旧ゲームの本体。今は未使用
-  scoring.py           旧ゲームの順位 → 一致率。今は未使用
-  topics.py            旧ゲームのお題読み込み。今は未使用
 
 build_model.py         Wikipedia → 学習 → words.json + matrix.npy
 scripts/export_vocab.py      学習済みモデルから辞書だけ作り直す
@@ -78,8 +73,8 @@ scripts/build_model.py       chiVe → words.json + matrix.npy の変換（旧�
 scripts/bench.py             モデル読み込み・計算時間の計測
 eval/analogies.json          評価用のアナロジー50問
 eval/neighbors.json          評価用の近傍30語
-docs/playguide.md            プレイヤー向け案内文
 tests/                       クイズの判定・Discord 非依存の結合テスト
+LICENSE                      MIT（コードのみ。モデルは CC BY-SA 4.0）
 ```
 
 ## セットアップ
@@ -267,7 +262,7 @@ ssh pi 'cd ~/services/kotobazan && python3 -m venv .venv && .venv/bin/pip instal
 
 - いまのモデルの元データ: 日本語 Wikipedia（`wikimedia/wikipedia` 20231101.ja）、
   **CC BY-SA 4.0**。作ったモデルはその派生物として同じライセンスで扱うのが筋です
-- 生成・評価スクリプト: このリポジトリ（<https://github.com/inuchntUwU/kotobazan>）
+- 生成・評価スクリプト: このリポジトリ（MIT、<https://github.com/inuchntUwU/kotobazan>）
 - 旧モデル: chiVe v1.3 mc90（Copyright (c) 2024 Works Applications Co., Ltd.、
   Apache License 2.0）。配布元 <https://github.com/WorksApplications/chiVe>
 - 引用（chiVe を使う場合）: 真鍋陽俊ほか「複数粒度の分割結果に基づく日本語単語分散表現」NLP2019
@@ -282,5 +277,5 @@ ssh pi 'cd ~/services/kotobazan && python3 -m venv .venv && .venv/bin/pip instal
 - 式に使ったことばは答えにできません（仕様）
 - 同名の相槌（`了解` `確認` など）も2文字熟語なので、雑談中に 💦 が付くことがあります
 - 投稿の拾い上げは Bot のメモリ上だけで管理しています（再起動で窓は閉じます）
-- 旧ゲーム（お題当て）のコード（`game.py` / `scoring.py` / `topics.py` など）は
-  今の Bot からは使っていません。消す場合はまとめて削除できます
+- 旧ゲーム（お題当て）のコードは削除しました。必要なら `legacy-game` ブランチに
+  残っています（`git switch legacy-game`）
