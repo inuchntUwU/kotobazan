@@ -12,7 +12,7 @@ def test_default_config(monkeypatch):
     assert cfg.game.answer_rank_threshold == 3
     assert cfg.game.vocab_limit is None
     assert cfg.game.topics_file == Path("config/topics.txt")
-    assert cfg.model.dir == Path("data/wiki_1m_tuned")
+    assert cfg.model.dir == Path("data/wiki_kanji2")
 
 
 def test_environment_overrides(tmp_path, monkeypatch):

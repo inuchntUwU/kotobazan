@@ -5,7 +5,7 @@
 [model]
 # words.json と matrix.npy を置いたディレクトリ（または .npz ファイル1つ）。
 # 差し替えるときはここを別モデルのディレクトリにするだけでよい。
-dir = "data/wiki_1m_tuned"
+dir = "data/wiki_kanji2"
 
 [game]
 # 旧ゲーム（お題当て）用。今のクイズでは使いません。
