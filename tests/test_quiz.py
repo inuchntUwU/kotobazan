@@ -55,6 +55,7 @@ def quiz(words, mat) -> QuizGame:
         common_limit=8,
         top_word_limit=8,
         exclude_ascii=False,
+        kanji2_only=False,
     )
 
 
@@ -138,6 +139,7 @@ def test_new_problem_increments_and_avoids_repeat(words, mat):
         common_limit=1,
         top_word_limit=8,
         exclude_ascii=False,
+        kanji2_only=False,
     )
     first = game.new_problem(1)
     second = game.new_problem(1)
@@ -157,6 +159,7 @@ def test_falls_back_to_seed_when_generation_fails(words, mat):
         common_limit=1,
         top_word_limit=8,
         exclude_ascii=False,
+        kanji2_only=False,
     )
     game.new_problem(1)
     problem = game.new_problem(1)
@@ -179,7 +182,12 @@ def test_no_problem_available_raises(words, mat):
 
 def test_min_answer_rank_is_clamped(words, mat):
     game = QuizGame(
-        words, mat, min_answer_rank=-5, top_word_limit=8, exclude_ascii=False
+        words,
+        mat,
+        min_answer_rank=-5,
+        top_word_limit=8,
+        exclude_ascii=False,
+        kanji2_only=False,
     )
     assert game.min_answer_rank == 0
 
@@ -196,6 +204,7 @@ def test_min_answer_rank_blocks_generation(words, mat):
         common_limit=8,
         top_word_limit=8,
         exclude_ascii=False,
+        kanji2_only=False,
         min_answer_rank=8,
     )
     for _ in range(3):
@@ -214,6 +223,7 @@ def test_min_answer_rank_keeps_generation_when_answer_is_rare(words, mat):
         common_limit=8,
         top_word_limit=8,
         exclude_ascii=False,
+        kanji2_only=False,
         min_answer_rank=3,
     )
     game.new_problem(1)

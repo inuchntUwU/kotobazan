@@ -72,6 +72,7 @@ def make_quiz() -> QuizGame:
         common_limit=8,
         top_word_limit=8,
         exclude_ascii=False,
+        kanji2_only=False,
     )
 
 

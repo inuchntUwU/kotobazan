@@ -37,7 +37,8 @@ MAX_OPERAND_SIMILARITY = 0.92  # A と B がほぼ同義だと問題にならな
 # 行順は頻度順なので、index が小さいほど汎用。0 で無効。
 # 実測では 300 位までの下限なら生成成功率が落ちなかった（tests 参照）。
 MIN_ANSWER_RANK = 1_000
-MAX_GENERATION_ATTEMPTS = 60
+# 制約が強いので、試行を増やさないと seed に戻る回数が増える（実測 60→150 で 82%→98%）。
+MAX_GENERATION_ATTEMPTS = 150
 PAIRS_PER_HUB = 25
 
 # 英字・数字を含む語（First, 10th, JST など）は出題に使わない。
@@ -48,6 +49,11 @@ EXCLUDE_ASCII = True
 # 答えとして成立しないので出題に使わない。
 _HIRAGANA_RE = re.compile(r"^[ぁ-ゖー]+$")
 
+# 出題語と答えを漢字 2 文字の熟語に限定する。問題文が「漢字2文字 + 漢字2文字」で
+# 揃って読みやすく、カタカナ語や送り仮名の揺れも入らない。
+_KANJI2_RE = re.compile(r"^[\u4e00-\u9fff々]{2}$")
+KANJI2_ONLY = True
+
 
 def is_ambiguous_kana(word: str) -> bool:
     """読みが定まらない短いひらがな語か。"""
@@ -57,12 +63,12 @@ def is_ambiguous_kana(word: str) -> bool:
 # すべてモデルの語彙に存在する必要がある（無いものは起動時に捨てる）。
 # 答えの頻度順位は 1,000 位より下（汎用語を答えにしない）ものを選んである。
 SEED_PROBLEMS: tuple[tuple[str, str], ...] = (
-    ("大学院", "私立"),
-    ("課税", "相続"),
     ("三男", "長男"),
-    ("月曜日", "水曜日"),
-    ("内野手", "一塁手"),
-    ("ドラマー", "ギタリスト"),
+    ("北岸", "南岸"),
+    ("改修", "増築"),
+    ("出港", "入港"),
+    ("批判", "擁護"),
+    ("朝廷", "親王"),
 )
 
 
@@ -140,6 +146,7 @@ class QuizGame:
         top_word_limit: int = TOP_WORD_LIMIT,
         min_answer_rank: int = MIN_ANSWER_RANK,
         exclude_ascii: bool = EXCLUDE_ASCII,
+        kanji2_only: bool = KANJI2_ONLY,
     ) -> None:
         if mat.ndim != 2 or mat.shape[0] != len(words):
             raise ValueError("words と行列の形が一致しません。")
@@ -154,6 +161,7 @@ class QuizGame:
         self.top_word_limit = max(1, min(int(top_word_limit), len(words)))
         self.min_answer_rank = max(0, int(min_answer_rank))
         self.exclude_ascii = bool(exclude_ascii)
+        self.kanji2_only = bool(kanji2_only)
 
         seeds = seed_problems if seed_problems is not None else SEED_PROBLEMS
         self._seed_problems = [
@@ -221,6 +229,10 @@ class QuizGame:
                     continue
                 if is_ambiguous_kana(wa) or is_ambiguous_kana(wb):
                     continue
+                if self.kanji2_only and not (
+                    _KANJI2_RE.match(wa) and _KANJI2_RE.match(wb)
+                ):
+                    continue
                 if tuple(sorted((wa, wb))) in recent:
                     continue
                 if float(self.mat[a] @ self.mat[b]) > MAX_OPERAND_SIMILARITY:
@@ -245,6 +257,8 @@ class QuizGame:
                 if self.exclude_ascii and _ASCII_RE.search(self.words[top]):
                     continue
                 if is_ambiguous_kana(self.words[top]):
+                    continue
+                if self.kanji2_only and not _KANJI2_RE.match(self.words[top]):
                     continue
                 return wa, wb
         return None
