@@ -1,9 +1,21 @@
 [project]
 name = "kotobazan"
 version = "0.1.0"
-description = "ことば算: 式の答えを当てる Discord Bot"
+description = "ことば算: 単語ベクトルの足し算で答えを当てる Discord Bot"
 readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "inuchntUwU" }]
 requires-python = ">=3.11"
+keywords = ["discord", "word2vec", "japanese", "bot", "word-embeddings"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "License :: OSI Approved :: MIT License",
+    "Environment :: Console",
+    "Topic :: Games/Entertainment",
+]
 dependencies = [
     "numpy>=1.24",
     "discord.py>=2.4",
@@ -11,12 +23,18 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# モデル変換スクリプト (scripts/build_model.py) でのみ使う。Bot 本体は不要。
+# モデル生成 (build_model.py / scripts/export_vocab.py) でのみ使う。Bot 本体は不要。
 build = [
     "sudachipy>=0.7",
     "sudachidict_core",
+    "gensim>=4.3",
+    "datasets>=2.18",
 ]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.urls]
+Homepage = "https://github.com/inuchntUwU/kotobazan"
+Issues = "https://github.com/inuchntUwU/kotobazan/issues"
 
 [project.scripts]
 kotobazan = "kotobazan.bot:main"
@@ -31,3 +49,10 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]

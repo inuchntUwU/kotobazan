@@ -200,7 +200,11 @@ def _download(url: str, dest: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--input", type=Path, help="chiVe のテキスト形式 (.tar.gz 可)。省略時は公式からダウンロード")
+    parser.add_argument(
+        "--input",
+        type=Path,
+        help="chiVe のテキスト形式 (.tar.gz 可)。省略時は公式からダウンロード",
+    )
     parser.add_argument("--url", default=DEFAULT_URL, help="--input 省略時のダウンロード URL")
     parser.add_argument("--output", type=Path, default=Path("data/model"), help="出力ディレクトリ")
     parser.add_argument("--limit", type=int, default=50000, help="残す語数（頻度上位から）")
