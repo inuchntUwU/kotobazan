@@ -198,6 +198,15 @@ class QuizGame:
             del recent[:-30]
             return problem
 
+    def reveal(self, guild_id: int) -> ActiveProblem:
+        """答えを開いて、その問題を終わりにする（もう答えられない）。"""
+        with self._lock:
+            problem = self._problems.get(guild_id)
+            if problem is None:
+                raise NoActiveProblemError()
+            problem.solved = True
+            return problem
+
     def alternatives(self, guild_id: int, limit: int = 5) -> list[str]:
         """その問題で「正解」になる、いちばん近い語以外のことば。"""
         with self._lock:

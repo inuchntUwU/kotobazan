@@ -8,10 +8,10 @@ import numpy as np
 
 from kotobazan import bot as bot_module
 from kotobazan.bot import (
-    format_answer,
     format_problem,
-    handle_answer,
+    format_reveal,
     handle_quiz,
+    handle_reveal,
     send_help,
 )
 from kotobazan.help_text import HELP_TEXT
@@ -91,64 +91,45 @@ def test_quiz_posts_public_problem_after_defer():
     assert "a + b = ?" in content
 
 
-def test_answer_correct_is_public():
+def test_reveal_shows_answer():
     quiz = make_quiz()
     itx = FakeInteraction()
     asyncio.run(handle_quiz(itx, quiz))
 
-    asyncio.run(handle_answer(itx, "near", quiz))
+    opened = asyncio.run(handle_reveal(itx, quiz))
 
-    assert len(itx.response.sent) == 1
+    assert opened is True
     content, ephemeral = itx.response.sent[0]
     assert ephemeral is False
-    assert "正解" in content
-    assert "95.0%" in content
+    assert "第1問の答え" in content
     assert "いちばん近いことば: **c**" in content
 
 
-def test_answer_wrong_is_public():
+def test_reveal_closes_the_problem():
     quiz = make_quiz()
     itx = FakeInteraction()
     asyncio.run(handle_quiz(itx, quiz))
 
-    asyncio.run(handle_answer(itx, "far", quiz))
+    asyncio.run(handle_reveal(itx, quiz))
 
-    content, ephemeral = itx.response.sent[0]
-    assert ephemeral is False
-    assert "ざんねん" in content
-    assert "50.0%" in content
+    # 答えを開いたら、もう投稿では答えられない（投稿用の窓も閉じる）。
+    from kotobazan.quiz import AlreadySolvedError
 
-
-def test_operand_answer_is_ephemeral():
-    quiz = make_quiz()
-    itx = FakeInteraction()
-    asyncio.run(handle_quiz(itx, quiz))
-
-    asyncio.run(handle_answer(itx, "a", quiz))
-
-    content, ephemeral = itx.response.sent[0]
-    assert ephemeral is True
-    assert "式に使った" in content
+    try:
+        quiz.evaluate(1, "near")
+    except AlreadySolvedError:
+        pass
+    else:  # pragma: no cover - 起きたら失敗
+        raise AssertionError("答えを開いたのに判定が通ってしまった")
 
 
-def test_unknown_answer_is_ephemeral():
-    quiz = make_quiz()
-    itx = FakeInteraction()
-    asyncio.run(handle_quiz(itx, quiz))
-
-    asyncio.run(handle_answer(itx, "unknown", quiz))
-
-    content, ephemeral = itx.response.sent[0]
-    assert ephemeral is True
-    assert "辞書にない" in content
-
-
-def test_answer_without_problem_is_ephemeral():
+def test_reveal_without_problem_is_ephemeral():
     quiz = make_quiz()
     itx = FakeInteraction()
 
-    asyncio.run(handle_answer(itx, "near", quiz))
+    opened = asyncio.run(handle_reveal(itx, quiz))
 
+    assert opened is False
     content, ephemeral = itx.response.sent[0]
     assert ephemeral is True
     assert "まだ問題がない" in content
@@ -199,7 +180,7 @@ def test_help_text_fits_discord_limit():
     assert 0 < len(HELP_TEXT) <= 2000
     assert "/quiz" in HELP_TEXT
     assert "/answer" in HELP_TEXT
-    assert "ドナルド・トランプ" in HELP_TEXT
+    assert "漢字2文字" in HELP_TEXT
 
 
 def test_format_problem_and_answer():
@@ -208,10 +189,10 @@ def test_format_problem_and_answer():
     assert "第1問" in format_problem(problem)
     assert "a + b = ?" in format_problem(problem)
 
-    outcome = quiz.evaluate(1, "far")
-    content = format_answer(outcome)
-    assert "ざんねん" in content
-    assert "far" in content
+    quiz.reveal(1)
+    content = format_reveal(problem, quiz.alternatives(1))
+    assert "第1問の答え" in content
+    assert "いちばん近いことば: **c**" in content
 
 
 def test_command_metadata():
@@ -227,7 +208,7 @@ def test_command_metadata():
     answer_command = instance.tree.get_command("answer")
     assert answer_command is not None
     assert answer_command.name == "answer"
-    assert [p.name for p in answer_command.parameters] == ["kotoba"]
+    assert answer_command.parameters == []
 
     help_command = instance.tree.get_command("help")
     assert help_command is not None

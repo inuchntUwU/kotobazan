@@ -7,7 +7,6 @@ import time
 from dataclasses import dataclass
 
 import discord
-from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
 
@@ -16,13 +15,10 @@ from .help_text import HELP_TEXT
 from .model import load_model
 from .quiz import (
     AlreadySolvedError,
-    AnswerFormatError,
     AnswerOutcome,
     NoActiveProblemError,
-    OperandAnswerError,
     QuizError,
     QuizGame,
-    UnknownAnswerWordsError,
     is_kanji2_word,
 )
 
@@ -57,25 +53,16 @@ def format_solved(problem, outcome: AnswerOutcome, alternatives: list[str]) -> s
     return "\n".join(lines)
 
 
-def format_answer(outcome: AnswerOutcome) -> str:
-    percent = outcome.similarity * 100
-    if outcome.correct:
-        return (
-            f"🎉 **正解！** 似ている度 **{percent:.1f}%**"
-            f"（{outcome.attempts}回目）\n"
-            f"いちばん近いことば: **{outcome.top_word}**\n"
-            "つぎは `/quiz` で新しい問題！"
-        )
-    if outcome.similarity >= outcome.accept_similarity - 0.05:
-        head = "おしい！"
-    elif outcome.similarity >= outcome.accept_similarity - 0.15:
-        head = "もう一歩！"
-    else:
-        head = "ざんねん…"
-    return (
-        f"{head}「{outcome.answer}」の似ている度は **{percent:.1f}%**\n"
-        "もう一度 `/answer` で挑戦してみてね。"
-    )
+def format_reveal(problem, alternatives: list[str]) -> str:
+    """答えを見るコマンドの返事。"""
+    lines = [
+        f"🔍 **第{problem.number}問の答え**",
+        f"いちばん近いことば: **{problem.top_word}**",
+    ]
+    if alternatives:
+        lines.append("ほかの正解: " + " / ".join(alternatives))
+    lines.append("つぎは `/quiz` で新しい問題！")
+    return "\n".join(lines)
 
 
 async def handle_quiz(
@@ -106,39 +93,35 @@ async def handle_quiz(
     return await interaction.followup.send(format_problem(problem))
 
 
-async def handle_answer(
+async def handle_reveal(
     interaction: discord.Interaction,
-    answer: str,
     quiz: QuizGame,
-) -> None:
+) -> bool:
+    """いまの問題の答えを見せる。開けたら True。"""
     if interaction.guild is None:
         await interaction.response.send_message(
             "サーバー内のチャンネルで使ってください。", ephemeral=True
         )
-        return
+        return False
 
     try:
-        outcome = quiz.evaluate(interaction.guild.id, answer)
-    except (
-        NoActiveProblemError,
-        AlreadySolvedError,
-        OperandAnswerError,
-        UnknownAnswerWordsError,
-        AnswerFormatError,
-    ) as exc:
+        problem = quiz.reveal(interaction.guild.id)
+    except NoActiveProblemError as exc:
         await interaction.response.send_message(str(exc), ephemeral=True)
-        return
+        return False
     except QuizError as exc:
         await interaction.response.send_message(str(exc), ephemeral=True)
-        return
+        return False
     except Exception:
-        log.exception("答えの判定に失敗しました")
+        log.exception("答えの表示に失敗しました")
         await interaction.response.send_message(
-            "判定に失敗しました。もう一度試してね。", ephemeral=True
+            "答えを出せませんでした。もう一度試してね。", ephemeral=True
         )
-        return
+        return False
 
-    await interaction.response.send_message(format_answer(outcome))
+    alternatives = quiz.alternatives(interaction.guild.id, limit=4)
+    await interaction.response.send_message(format_reveal(problem, alternatives))
+    return True
 
 
 async def send_help(interaction: discord.Interaction) -> None:
@@ -227,13 +210,11 @@ class KotobazanBot(commands.Bot):
 
         @self.tree.command(
             name="answer",
-            description="問題に答えます。",
+            description="いまの問題の答えを見ます（降参）。",
         )
-        @app_commands.describe(kotoba="答えのことば（例: ドナルド・トランプ）")
-        async def answer_command(
-            interaction: discord.Interaction, kotoba: str
-        ) -> None:
-            await handle_answer(interaction, kotoba, quiz)
+        async def answer_command(interaction: discord.Interaction) -> None:
+            if await handle_reveal(interaction, quiz):
+                self._windows.pop(interaction.channel.id, None)
 
         @self.tree.command(
             name="help",
@@ -256,9 +237,7 @@ class KotobazanBot(commands.Bot):
             log.info("スラッシュコマンドをグローバルに登録しました")
 
     async def on_ready(self) -> None:
-        log.info(
-            "ログインしました: %s (guilds=%d)", self.user, len(self.guilds)
-        )
+        log.info("ログインしました: %s (guilds=%d)", self.user, len(self.guilds))
         for guild in self.guilds:
             log.info("参加サーバー: %s (id=%d)", guild.name, guild.id)
 
