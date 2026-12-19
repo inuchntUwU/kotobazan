@@ -25,10 +25,10 @@ _SEPARATORS = re.compile(r"[・･·+＋/／、,，\s]+")
 
 # --- 自動生成の調整値 -----------------------------------------------------
 # 頻度上位ほど小さい index。モデルの行順は頻度順。
-HUB_LIMIT = 10_000          # 問題の中心にする語の範囲
-COMMON_LIMIT = 8_000        # 式に使う語の範囲
-TOP_WORD_LIMIT = 12_000     # 答え（いちばん近い語）の範囲
-MIN_TOP_SIMILARITY = 0.80   # 問題として成立する最低限の近さ
+HUB_LIMIT = 10_000  # 問題の中心にする語の範囲
+COMMON_LIMIT = 8_000  # 式に使う語の範囲
+TOP_WORD_LIMIT = 12_000  # 答え（いちばん近い語）の範囲
+MIN_TOP_SIMILARITY = 0.80  # 問題として成立する最低限の近さ
 # A + B が中心語にどれだけ近いか。0.84 だと生成の 2 割が失敗して seed に
 # 戻っていたので 0.80 にした（実測で成功率 79% → 96%、1 問 70ms → 40ms）。
 MIN_SUM_SIMILARITY = 0.80
@@ -58,6 +58,12 @@ KANJI2_ONLY = True
 def is_ambiguous_kana(word: str) -> bool:
     """読みが定まらない短いひらがな語か。"""
     return len(word) <= 2 and bool(_HIRAGANA_RE.match(word))
+
+
+def is_kanji2_word(word: str) -> bool:
+    """漢字 2 文字の熟語か（チャンネルへの投稿を答えとして拾うときの判定）。"""
+    return bool(_KANJI2_RE.match(word))
+
 
 # 最初の問題と、自動生成に失敗したときのフォールバック。
 # すべてモデルの語彙に存在する必要がある（無いものは起動時に捨てる）。
@@ -138,7 +144,9 @@ class QuizGame:
         mat: np.ndarray,
         *,
         rng: random.Random | None = None,
-        seed_problems: tuple[tuple[str, str], ...] | list[tuple[str, str]] | None = None,
+        seed_problems: tuple[tuple[str, str], ...]
+        | list[tuple[str, str]]
+        | None = None,
         min_similarity: float = 0.62,
         accept_margin: float = 0.12,
         hub_limit: int = HUB_LIMIT,
@@ -190,6 +198,30 @@ class QuizGame:
             del recent[:-30]
             return problem
 
+    def alternatives(self, guild_id: int, limit: int = 5) -> list[str]:
+        """その問題で「正解」になる、いちばん近い語以外のことば。"""
+        with self._lock:
+            problem = self._problems.get(guild_id)
+        if problem is None:
+            return []
+        sims = self.mat @ problem.vector
+        for term in problem.terms:
+            index = self.word_index.get(term)
+            if index is not None:
+                sims[index] = -np.inf
+        found: list[str] = []
+        for i in np.argsort(-sims):
+            similarity = float(sims[i])
+            if similarity < problem.accept_similarity:
+                break
+            word = self.words[int(i)]
+            if word == problem.top_word:
+                continue
+            found.append(word)
+            if len(found) >= limit:
+                break
+        return found
+
     def current_problem(self, guild_id: int) -> ActiveProblem | None:
         with self._lock:
             return self._problems.get(guild_id)
@@ -225,7 +257,9 @@ class QuizGame:
                     continue
                 if wa in wb or wb in wa:
                     continue
-                if self.exclude_ascii and (_ASCII_RE.search(wa) or _ASCII_RE.search(wb)):
+                if self.exclude_ascii and (
+                    _ASCII_RE.search(wa) or _ASCII_RE.search(wb)
+                ):
                     continue
                 if is_ambiguous_kana(wa) or is_ambiguous_kana(wb):
                     continue
@@ -337,9 +371,7 @@ class QuizGame:
         if not stripped:
             raise AnswerFormatError("答えを入れてね。")
         if len(stripped) > MAX_ANSWER_CHARS:
-            raise AnswerFormatError(
-                f"答えは {MAX_ANSWER_CHARS} 文字までだよ。"
-            )
+            raise AnswerFormatError(f"答えは {MAX_ANSWER_CHARS} 文字までだよ。")
 
         # 辞書に 1 語として載っているなら、それを優先する。
         if stripped in self.word_index:
@@ -349,9 +381,7 @@ class QuizGame:
         if not parts:
             raise AnswerFormatError("答えを入れてね。")
         if len(parts) > MAX_ANSWER_TERMS:
-            raise AnswerFormatError(
-                f"答えは {MAX_ANSWER_TERMS} ことばまでだよ。"
-            )
+            raise AnswerFormatError(f"答えは {MAX_ANSWER_TERMS} ことばまでだよ。")
         unknown = [p for p in parts if p not in self.word_index]
         if unknown:
             raise UnknownAnswerWordsError(list(dict.fromkeys(unknown)))

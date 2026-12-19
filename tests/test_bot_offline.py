@@ -235,4 +235,143 @@ def test_command_metadata():
     assert help_command.parameters == []
 
     assert instance.tree.get_command("guess") is None
-    assert not instance.intents.message_content
+    # チャンネルへの投稿を答えとして読むので、message_content は必須。
+    assert instance.intents.message_content
+
+
+# --- チャンネルへの投稿を答えとして拾う -------------------------------------
+
+
+class FakeMessage:
+    def __init__(
+        self,
+        content: str,
+        *,
+        message_id: int = 10,
+        guild_id: int = 1,
+        channel_id: int = 2,
+        is_bot: bool = False,
+    ) -> None:
+        self.content = content
+        self.id = message_id
+        self.author = SimpleNamespace(bot=is_bot)
+        self.guild = SimpleNamespace(id=guild_id)
+        self.channel = SimpleNamespace(id=channel_id)
+        self.reactions: list[str] = []
+        self.replies: list[str] = []
+
+    async def add_reaction(self, emoji) -> None:
+        self.reactions.append(str(emoji))
+
+    async def reply(self, content, mention_author=False) -> None:
+        self.replies.append(content)
+
+
+def _normalise(vectors) -> np.ndarray:
+    mat = np.asarray(vectors, dtype=np.float32)
+    return mat / np.linalg.norm(mat, axis=1, keepdims=True)
+
+
+def make_kanji_quiz() -> QuizGame:
+    """漢字2文字だけで作った小さなモデル。学校+教師 → 生徒 が答え。"""
+    words = ["学校", "教師", "生徒", "勉強", "試験", "宿題"]
+    mat = _normalise(
+        [
+            [1.0, 0.0, 0.0],    # 学校
+            [1.0, 0.0, 0.0],    # 教師
+            [1.0, 0.0, 0.0],    # 生徒（答え）
+            [0.99, 0.14, 0.0],  # 勉強（これも正解）
+            [0.8, 0.6, 0.0],    # 試験（おしい）
+            [0.0, 1.0, 0.0],    # 宿題（ざんねん）
+        ]
+    )
+    return QuizGame(
+        words,
+        mat,
+        seed_problems=[("学校", "教師")],
+        rng=random.Random(0),
+        min_similarity=0.62,
+        accept_margin=0.12,
+        hub_limit=6,
+        common_limit=6,
+        top_word_limit=6,
+        exclude_ascii=False,
+        kanji2_only=False,
+    )
+
+
+def test_channel_post_correct_reacts_and_lists_other_answers():
+    quiz = make_kanji_quiz()
+    quiz.new_problem(1)
+    window = bot_module.QuizWindow(guild_id=1, quiz_message_id=10)
+    message = FakeMessage("生徒", message_id=11)
+
+    closed = asyncio.run(bot_module.handle_channel_answer(message, quiz, window))
+
+    assert closed is True
+    assert message.reactions == ["🎉"]
+    assert len(message.replies) == 1
+    assert "正解" in message.replies[0]
+    assert "ほかの正解" in message.replies[0]
+    assert "勉強" in message.replies[0]
+
+
+def test_channel_post_near_answer_only_reacts():
+    quiz = make_kanji_quiz()
+    quiz.new_problem(1)
+    window = bot_module.QuizWindow(guild_id=1, quiz_message_id=10)
+    message = FakeMessage("試験", message_id=11)
+
+    closed = asyncio.run(bot_module.handle_channel_answer(message, quiz, window))
+
+    assert closed is False
+    assert message.reactions == ["😯"]
+    assert message.replies == []
+
+
+def test_channel_post_miss_reacts():
+    quiz = make_kanji_quiz()
+    quiz.new_problem(1)
+    window = bot_module.QuizWindow(guild_id=1, quiz_message_id=10)
+    message = FakeMessage("宿題", message_id=11)
+
+    asyncio.run(bot_module.handle_channel_answer(message, quiz, window))
+
+    assert message.reactions == ["💦"]
+    assert message.replies == []
+
+
+def test_channel_post_unknown_word_reacts_miss():
+    quiz = make_kanji_quiz()
+    quiz.new_problem(1)
+    window = bot_module.QuizWindow(guild_id=1, quiz_message_id=10)
+    message = FakeMessage("未知", message_id=11)
+
+    asyncio.run(bot_module.handle_channel_answer(message, quiz, window))
+
+    assert message.reactions == ["💦"]
+
+
+def test_channel_post_other_text_is_ignored_but_counts():
+    quiz = make_kanji_quiz()
+    quiz.new_problem(1)
+    window = bot_module.QuizWindow(guild_id=1, quiz_message_id=10)
+    message = FakeMessage("これから昼ごはん", message_id=11)
+
+    closed = asyncio.run(bot_module.handle_channel_answer(message, quiz, window))
+
+    assert closed is False
+    assert message.reactions == []
+    assert window.remaining == bot_module.MESSAGE_WINDOW - 1
+
+
+def test_channel_window_closes_after_limit():
+    quiz = make_kanji_quiz()
+    quiz.new_problem(1)
+    window = bot_module.QuizWindow(guild_id=1, quiz_message_id=10, remaining=1)
+
+    closed = asyncio.run(
+        bot_module.handle_channel_answer(FakeMessage("はい", message_id=11), quiz, window)
+    )
+
+    assert closed is True

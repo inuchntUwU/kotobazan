@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import time
+from dataclasses import dataclass
 
 import discord
 from discord import app_commands
@@ -22,9 +23,18 @@ from .quiz import (
     QuizError,
     QuizGame,
     UnknownAnswerWordsError,
+    is_kanji2_word,
 )
 
 log = logging.getLogger("kotobazan")
+
+# /quiz のあと、そのチャンネルの人の発言を何件まで答えとして拾うか。
+MESSAGE_WINDOW = 20
+# チャンネルへの投稿は、返信せずリアクションだけで知らせる（会話を流さないため）。
+REACT_CORRECT = "🎉"
+REACT_NEAR = "😯"
+REACT_MISS = "💦"
+NEAR_MARGIN = 0.15  # 正解ラインからこの差までを「おしい」とする
 
 
 def format_problem(problem) -> str:
@@ -32,9 +42,19 @@ def format_problem(problem) -> str:
     return (
         f"🧩 **第{problem.number}問**\n"
         f"**{a} + {b} = ?**\n"
-        "`/answer kotoba:ことば` で答えてね。"
-        "「ドナルド・トランプ」のような組み合わせもOK。"
+        "漢字2文字の熟語をそのまま送るか、`/answer kotoba:ことば` で答えてね。"
     )
+
+
+def format_solved(problem, outcome: AnswerOutcome, alternatives: list[str]) -> str:
+    lines = [
+        f"🎉 **正解！** 「{outcome.answer}」（似ている度 {outcome.similarity * 100:.1f}%）",
+        f"いちばん近いことば: **{problem.top_word}**",
+    ]
+    if alternatives:
+        lines.append("ほかの正解: " + " / ".join(alternatives))
+    lines.append("つぎは `/quiz` で新しい問題！")
+    return "\n".join(lines)
 
 
 def format_answer(outcome: AnswerOutcome) -> str:
@@ -61,12 +81,13 @@ def format_answer(outcome: AnswerOutcome) -> str:
 async def handle_quiz(
     interaction: discord.Interaction,
     quiz: QuizGame,
-) -> None:
+) -> object | None:
+    """問題を出す。出せたら投稿したメッセージを返す（発言を拾う窓を開くため）。"""
     if interaction.guild is None:
         await interaction.response.send_message(
             "サーバー内のチャンネルで使ってください。", ephemeral=True
         )
-        return
+        return None
 
     # 問題の生成はモデルの行列積を含むので、別スレッドに逃がす。
     await interaction.response.defer()
@@ -74,15 +95,15 @@ async def handle_quiz(
         problem = await asyncio.to_thread(quiz.new_problem, interaction.guild.id)
     except QuizError as exc:
         await interaction.followup.send(str(exc), ephemeral=True)
-        return
+        return None
     except Exception:
         log.exception("問題の生成に失敗しました")
         await interaction.followup.send(
             "問題を作れませんでした。もう一度試してね。", ephemeral=True
         )
-        return
+        return None
 
-    await interaction.followup.send(format_problem(problem))
+    return await interaction.followup.send(format_problem(problem))
 
 
 async def handle_answer(
@@ -125,6 +146,56 @@ async def send_help(interaction: discord.Interaction) -> None:
     await interaction.response.send_message(HELP_TEXT, ephemeral=True)
 
 
+@dataclass
+class QuizWindow:
+    """そのチャンネルで、あと何件の発言を答えとして拾うか。"""
+
+    guild_id: int
+    quiz_message_id: int
+    remaining: int = MESSAGE_WINDOW
+
+
+async def handle_channel_answer(message, quiz: QuizGame, window: QuizWindow) -> bool:
+    """チャンネルへの投稿を 1 件処理する。窓を閉じるとき True を返す。
+
+    人の発言はどれも窓を 1 つ消費するが、判定するのは漢字 2 文字の熟語だけ。
+    """
+    window.remaining -= 1
+    close = window.remaining <= 0
+
+    text = (message.content or "").strip()
+    if not is_kanji2_word(text):
+        return close
+
+    try:
+        outcome = quiz.evaluate(window.guild_id, text)
+    except AlreadySolvedError:
+        return True
+    except QuizError:
+        # 辞書にない語・式のことばそのものなど。返信せずリアクションだけ。
+        await message.add_reaction(REACT_MISS)
+        return close
+    except Exception:
+        log.exception("投稿の判定に失敗しました")
+        return close
+
+    if outcome.correct:
+        await message.add_reaction(REACT_CORRECT)
+        problem = quiz.current_problem(window.guild_id)
+        if problem is not None:
+            alternatives = quiz.alternatives(window.guild_id, limit=4)
+            await message.reply(
+                format_solved(problem, outcome, alternatives), mention_author=False
+            )
+        return True
+
+    if outcome.similarity >= outcome.accept_similarity - NEAR_MARGIN:
+        await message.add_reaction(REACT_NEAR)
+    else:
+        await message.add_reaction(REACT_MISS)
+    return close
+
+
 class KotobazanBot(commands.Bot):
     def __init__(
         self,
@@ -132,19 +203,27 @@ class KotobazanBot(commands.Bot):
         *,
         dev_guild_id: int | None = None,
     ) -> None:
+        intents = discord.Intents.default()
+        intents.message_content = True  # チャンネルへの投稿を答えとして読むため
         super().__init__(
             command_prefix=commands.when_mentioned,
-            intents=discord.Intents.default(),
+            intents=intents,
         )
         self.quiz = quiz
         self.dev_guild_id = dev_guild_id
+        self._windows: dict[int, QuizWindow] = {}
 
         @self.tree.command(
             name="quiz",
             description="ことば算の問題を出します。",
         )
         async def quiz_command(interaction: discord.Interaction) -> None:
-            await handle_quiz(interaction, quiz)
+            message = await handle_quiz(interaction, quiz)
+            if message is not None and interaction.channel is not None:
+                self._windows[interaction.channel.id] = QuizWindow(
+                    guild_id=interaction.guild.id,
+                    quiz_message_id=message.id,
+                )
 
         @self.tree.command(
             name="answer",
@@ -182,6 +261,17 @@ class KotobazanBot(commands.Bot):
         )
         for guild in self.guilds:
             log.info("参加サーバー: %s (id=%d)", guild.name, guild.id)
+
+    async def on_message(self, message: discord.Message) -> None:
+        if message.author.bot or message.guild is None:
+            return
+        window = self._windows.get(message.channel.id)
+        if window is None or message.id <= window.quiz_message_id:
+            return
+        if window.guild_id != message.guild.id:
+            return
+        if await handle_channel_answer(message, self.quiz, window):
+            self._windows.pop(message.channel.id, None)
 
 
 def current_rss_mb() -> float | None:
@@ -237,7 +327,15 @@ def main() -> None:
     dev_guild_id = int(dev_guild_raw) if dev_guild_raw else None
 
     bot = KotobazanBot(quiz, dev_guild_id=dev_guild_id)
-    bot.run(token, log_handler=None)
+    try:
+        bot.run(token, log_handler=None)
+    except discord.PrivilegedIntentsRequired:
+        log.error(
+            "MESSAGE CONTENT INTENT が無効です。Discord の開発者ポータルで"
+            " Bot → Privileged Gateway Intents → MESSAGE CONTENT INTENT を ON に"
+            " してから起動してください（チャンネルへの投稿を読むのに必要）。"
+        )
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":
