@@ -54,6 +54,7 @@ def quiz(words, mat) -> QuizGame:
         hub_limit=8,
         common_limit=8,
         top_word_limit=8,
+        exclude_ascii=False,
     )
 
 
@@ -136,6 +137,7 @@ def test_new_problem_increments_and_avoids_repeat(words, mat):
         hub_limit=1,
         common_limit=1,
         top_word_limit=8,
+        exclude_ascii=False,
     )
     first = game.new_problem(1)
     second = game.new_problem(1)
@@ -154,6 +156,7 @@ def test_falls_back_to_seed_when_generation_fails(words, mat):
         hub_limit=1,
         common_limit=1,
         top_word_limit=8,
+        exclude_ascii=False,
     )
     game.new_problem(1)
     problem = game.new_problem(1)
@@ -172,3 +175,57 @@ def test_no_problem_available_raises(words, mat):
     )
     with pytest.raises(QuizError):
         game.new_problem(1)
+
+
+def test_min_answer_rank_is_clamped(words, mat):
+    game = QuizGame(
+        words, mat, min_answer_rank=-5, top_word_limit=8, exclude_ascii=False
+    )
+    assert game.min_answer_rank == 0
+
+
+def test_min_answer_rank_blocks_generation(words, mat):
+    # 語彙 8 語すべてを下限で拒否すると、自動生成は必ず失敗して seed に戻る。
+    game = QuizGame(
+        words,
+        mat,
+        seed_problems=[("a", "b")],
+        rng=random.Random(0),
+        min_similarity=0.0,
+        hub_limit=8,
+        common_limit=8,
+        top_word_limit=8,
+        exclude_ascii=False,
+        min_answer_rank=8,
+    )
+    for _ in range(3):
+        assert game.new_problem(1).terms == ("a", "b")
+
+
+def test_min_answer_rank_keeps_generation_when_answer_is_rare(words, mat):
+    # near + far の答え z は index 7 なので、下限 3 でも生成できる。
+    game = QuizGame(
+        words,
+        mat,
+        seed_problems=[("a", "b")],
+        rng=random.Random(0),
+        min_similarity=0.0,
+        hub_limit=8,
+        common_limit=8,
+        top_word_limit=8,
+        exclude_ascii=False,
+        min_answer_rank=3,
+    )
+    game.new_problem(1)
+    terms = {game.new_problem(1).terms for _ in range(10)}
+    assert ("near", "far") in terms
+
+
+def test_is_ambiguous_kana():
+    from kotobazan.quiz import is_ambiguous_kana
+
+    assert is_ambiguous_kana("かわ")
+    assert is_ambiguous_kana("ひ")
+    assert not is_ambiguous_kana("はじめ")
+    assert not is_ambiguous_kana("川")
+    assert not is_ambiguous_kana("ab")

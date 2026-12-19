@@ -71,6 +71,7 @@ def make_quiz() -> QuizGame:
         hub_limit=8,
         common_limit=8,
         top_word_limit=8,
+        exclude_ascii=False,
     )
 
 
