@@ -74,6 +74,7 @@ WINDOW = 5
 MIN_COUNT = 10
 SG = 1
 EPOCHS = 5
+NEGATIVE = 5
 MAX_VOCAB = 50_000
 
 MIN_LINE_CHARS = 10
@@ -359,6 +360,10 @@ def _train_and_export(
     tokenize_seconds: float,
     n_articles: int,
     max_chars: int,
+    *,
+    epochs: int = EPOCHS,
+    window: int = WINDOW,
+    negative: int = NEGATIVE,
 ) -> dict:
     import numpy as np
     from gensim.models import Word2Vec
@@ -369,21 +374,24 @@ def _train_and_export(
 
     train_started = time.perf_counter()
     log.info(
-        "学習開始: vector_size=%d window=%d min_count=%d sg=%d epochs=%d workers=%d",
+        "学習開始: vector_size=%d window=%d min_count=%d sg=%d negative=%d "
+        "epochs=%d workers=%d",
         VECTOR_SIZE,
-        WINDOW,
+        window,
         MIN_COUNT,
         SG,
-        EPOCHS,
+        negative,
+        epochs,
         workers,
     )
     model = Word2Vec(
         sentences=LineSentence(str(corpus_path)),
         vector_size=VECTOR_SIZE,
-        window=WINDOW,
+        window=window,
         min_count=MIN_COUNT,
         sg=SG,
-        epochs=EPOCHS,
+        negative=negative,
+        epochs=epochs,
         workers=workers,
     )
     train_seconds = time.perf_counter() - train_started
@@ -453,10 +461,11 @@ def _train_and_export(
         },
         "word2vec": {
             "vector_size": VECTOR_SIZE,
-            "window": WINDOW,
+            "window": window,
             "min_count": MIN_COUNT,
             "sg": SG,
-            "epochs": EPOCHS,
+            "negative": negative,
+            "epochs": epochs,
             "workers": workers,
         },
         "vocab_size": len(selected),
@@ -513,6 +522,18 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="corpus.txt と nouns.json があっても削除して分かち書きからやり直す",
     )
+    parser.add_argument(
+        "--epochs", type=int, default=EPOCHS, help=f"学習の周回数（既定 {EPOCHS}）"
+    )
+    parser.add_argument(
+        "--window", type=int, default=WINDOW, help=f"文脈の幅（既定 {WINDOW}）"
+    )
+    parser.add_argument(
+        "--negative",
+        type=int,
+        default=NEGATIVE,
+        help=f"負例サンプリング数（既定 {NEGATIVE}）",
+    )
     args = parser.parse_args(argv)
 
     logging.basicConfig(
@@ -526,17 +547,24 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--articles は 1 以上にしてください")
     if args.max_chars < MIN_LINE_CHARS:
         parser.error(f"--max-chars は {MIN_LINE_CHARS} 以上にしてください")
+    for name in ("epochs", "window", "negative"):
+        if getattr(args, name) < 1:
+            parser.error(f"--{name} は 1 以上にしてください")
 
     cpu_count = os.cpu_count() or 2
     workers = max(1, cpu_count - 1)
     args.output.mkdir(parents=True, exist_ok=True)
 
     log.info(
-        "設定: articles=%d max_chars=%d output=%s workers=%d",
+        "設定: articles=%d max_chars=%d output=%s workers=%d "
+        "epochs=%d window=%d negative=%d",
         args.articles,
         args.max_chars,
         args.output,
         workers,
+        args.epochs,
+        args.window,
+        args.negative,
     )
 
     needs_tokenize = _prepare_tokenization(args.output, args.force_tokenize)
@@ -558,6 +586,9 @@ def main(argv: list[str] | None = None) -> int:
         tokenize_seconds,
         args.articles,
         args.max_chars,
+        epochs=args.epochs,
+        window=args.window,
+        negative=args.negative,
     )
 
     log.info(
