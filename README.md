@@ -107,8 +107,7 @@ build_model.py         Wikipedia → 学習 → words.json + matrix.npy
 scripts/export_vocab.py      学習済みモデルから辞書だけ作り直す
 scripts/eval_model.py        出来たモデルを評価セットで採点する
 scripts/eval_subtraction.py  引き算（A - B）を評価セットで採点する
-scripts/apply_stopwords.py   既存 corpus に stoplist を後付けする（実験用）
-scripts/build_model.py       chiVe → words.json + matrix.npy の変換（旧モデル用）
+scripts/collect_enum_sentences.py  生テキストから列挙文を集める（実験用）
 scripts/bench.py             モデル読み込み・計算時間の計測
 eval/analogies.json          評価用のアナロジー50問
 eval/subtractions.json       評価用の引き算38問
@@ -116,6 +115,10 @@ eval/neighbors.json          評価用の近傍30語
 tests/                       クイズの判定・Discord 非依存の結合テスト
 LICENSE                      MIT（コードのみ。モデルは CC BY-SA 4.0）
 ```
+
+chiVe からの変換（`scripts/build_model.py`）と stoplist の後付け
+（`scripts/apply_stopwords.py`）は master から外し、`legacy-model` ブランチに
+保存しています（説明は `LEGACY.md`）。
 
 ## セットアップ
 
