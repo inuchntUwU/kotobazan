@@ -364,6 +364,7 @@ def _train_and_export(
     epochs: int = EPOCHS,
     window: int = WINDOW,
     negative: int = NEGATIVE,
+    vector_size: int = VECTOR_SIZE,
 ) -> dict:
     import numpy as np
     from gensim.models import Word2Vec
@@ -376,7 +377,7 @@ def _train_and_export(
     log.info(
         "学習開始: vector_size=%d window=%d min_count=%d sg=%d negative=%d "
         "epochs=%d workers=%d",
-        VECTOR_SIZE,
+        vector_size,
         window,
         MIN_COUNT,
         SG,
@@ -386,7 +387,7 @@ def _train_and_export(
     )
     model = Word2Vec(
         sentences=LineSentence(str(corpus_path)),
-        vector_size=VECTOR_SIZE,
+        vector_size=vector_size,
         window=window,
         min_count=MIN_COUNT,
         sg=SG,
@@ -460,7 +461,7 @@ def _train_and_export(
             "note": "形式語・指示語・助数詞のほか、1 文字の英数字と記号を除外",
         },
         "word2vec": {
-            "vector_size": VECTOR_SIZE,
+            "vector_size": vector_size,
             "window": window,
             "min_count": MIN_COUNT,
             "sg": SG,
@@ -534,6 +535,12 @@ def main(argv: list[str] | None = None) -> int:
         default=NEGATIVE,
         help=f"負例サンプリング数（既定 {NEGATIVE}）",
     )
+    parser.add_argument(
+        "--dim",
+        type=int,
+        default=VECTOR_SIZE,
+        help=f"ベクトルの次元数（既定 {VECTOR_SIZE}）",
+    )
     args = parser.parse_args(argv)
 
     logging.basicConfig(
@@ -550,6 +557,8 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("epochs", "window", "negative"):
         if getattr(args, name) < 1:
             parser.error(f"--{name} は 1 以上にしてください")
+    if args.dim < 2:
+        parser.error("--dim は 2 以上にしてください")
 
     cpu_count = os.cpu_count() or 2
     workers = max(1, cpu_count - 1)
@@ -557,7 +566,7 @@ def main(argv: list[str] | None = None) -> int:
 
     log.info(
         "設定: articles=%d max_chars=%d output=%s workers=%d "
-        "epochs=%d window=%d negative=%d",
+        "epochs=%d window=%d negative=%d dim=%d",
         args.articles,
         args.max_chars,
         args.output,
@@ -565,6 +574,7 @@ def main(argv: list[str] | None = None) -> int:
         args.epochs,
         args.window,
         args.negative,
+        args.dim,
     )
 
     needs_tokenize = _prepare_tokenization(args.output, args.force_tokenize)
@@ -589,6 +599,7 @@ def main(argv: list[str] | None = None) -> int:
         epochs=args.epochs,
         window=args.window,
         negative=args.negative,
+        vector_size=args.dim,
     )
 
     log.info(
