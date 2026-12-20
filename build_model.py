@@ -14,7 +14,7 @@
    ``mat.npy``（仕様名）と ``matrix.npy``（Bot が読む名前）の両方に保存する
 
 出力は ``data/wiki_model/``（スモークは ``data/wiki_smoke/``）。``data/`` は
-.gitignore 済み。chive 用の ``scripts/build_model.py`` とは別物。
+.gitignore 済み。旧 chiVe からの変換は ``legacy-model`` ブランチに保存している。
 
 再実行:
 
@@ -27,12 +27,13 @@
     python build_model.py                                   # data/wiki_model に本番
     python build_model.py --articles 2000 --output data/wiki_smoke
     python build_model.py --articles 100000 --max-chars 2000
-    python build_model.py --articles 1400000 --max-chars 20000 --output data/wiki_1m_full
+    python build_model.py --articles 1400000 --max-chars 20000 \
+        --epochs 10 --window 10 --negative 15 --output data/wiki_1m_tuned
     python build_model.py --force-tokenize
 
 出来たモデルの出来は ``scripts/eval_model.py`` で採点する（``eval/`` の固定問題）::
 
-    python scripts/eval_model.py --model data/wiki_1m_full
+    python scripts/eval_model.py --model data/wiki_kanji2
 """
 
 from __future__ import annotations
