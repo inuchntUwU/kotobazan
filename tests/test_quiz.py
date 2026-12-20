@@ -325,3 +325,177 @@ def test_subtraction_weak_seed_stays_solvable(sub_quiz):
 def test_operators_reject_unknown_symbol(words, mat):
     with pytest.raises(ValueError):
         QuizGame(words, mat, operators=("*",))
+
+
+@pytest.fixture
+def gate_quiz() -> QuizGame:
+    # 上院·下院 = 0.8、上院·定例 = 0.6、上院·火曜 = 0（別の話題）。
+    words = ["上院", "下院", "定例", "火曜"]
+    mat = normalise(
+        [
+            [1.0, 0.0],    # 上院
+            [0.8, 0.6],    # 下院
+            [0.6, 0.8],    # 定例
+            [0.0, 1.0],    # 火曜
+        ]
+    )
+    return QuizGame(
+        words,
+        mat,
+        seed_problems=[("上院", "下院")],
+        rng=random.Random(0),
+        min_similarity=0.0,
+        hub_limit=4,
+        common_limit=4,
+        top_word_limit=4,
+        min_answer_rank=0,
+        exclude_ascii=False,
+        kanji2_only=False,
+        operators=("-",),
+    )
+
+
+def test_shares_kanji():
+    from kotobazan.quiz import shares_kanji
+
+    assert shares_kanji("上院", "下院")
+    assert shares_kanji("長男", "三男")
+    assert not shares_kanji("上院", "定例")
+    assert not shares_kanji("人妻", "火曜")
+
+
+def test_sub_gate_rejects_distant_operand(gate_quiz):
+    assert gate_quiz._sub_operands_ok(0, 1, []) is True
+    assert gate_quiz._sub_operands_ok(0, 3, []) is False  # 火曜は別の話題
+
+
+def test_sub_gate_requires_shared_kanji_in_answer(gate_quiz):
+    assert gate_quiz._sub_answer_ok(0, 1) is True  # 上院 / 下院
+    assert gate_quiz._sub_answer_ok(0, 2) is False  # 上院 / 定例
+
+
+def test_sub_gate_can_disable_kanji_check(gate_quiz):
+    gate_quiz.sub_answer_shares_kanji = False
+    assert gate_quiz._sub_answer_ok(0, 2) is True
+
+
+def test_answer_max_rank_blocks_rare_answer(words, mat):
+    # 答え c は index 2。上限を 2 にすると自動生成は必ず失敗して seed に戻る。
+    game = QuizGame(
+        words,
+        mat,
+        seed_problems=[("a", "b")],
+        rng=random.Random(0),
+        min_similarity=0.0,
+        hub_limit=8,
+        common_limit=8,
+        top_word_limit=8,
+        min_answer_rank=0,
+        answer_max_rank=2,
+        exclude_ascii=False,
+        kanji2_only=False,
+    )
+    for _ in range(3):
+        assert game.new_problem(1).terms == ("a", "b")
+
+
+def test_answer_max_rank_keeps_generation_when_answer_is_common(words, mat):
+    # 上限 8 なら index 2 の c は答えにできる。
+    game = QuizGame(
+        words,
+        mat,
+        seed_problems=[("a", "b")],
+        rng=random.Random(0),
+        min_similarity=0.0,
+        hub_limit=8,
+        common_limit=8,
+        top_word_limit=8,
+        min_answer_rank=0,
+        answer_max_rank=8,
+        exclude_ascii=False,
+        kanji2_only=False,
+    )
+    game.new_problem(1)
+    terms = {tuple(sorted(game.new_problem(1).terms)) for _ in range(10)}
+    assert ("a", "b") in terms
+
+
+@pytest.fixture
+def alt_quiz() -> QuizGame:
+    # 上院 + 下院 の向き（=両院）からは外れるが、上院の近傍にある上級だけを受理したい。
+    words = ["上院", "下院", "両院", "上級", "上層"]
+    mat = normalise(
+        [
+            [1.0, 0.0, 0.0],          # 上院
+            [0.0, 1.0, 0.0],          # 下院
+            [0.707, 0.707, 0.0],      # 両院（答え）
+            [0.45, 0.3, 0.84],        # 上級: 上院と 0.45、式と 0.53
+            [0.45, 0.0, 0.893],       # 上層: 上院と 0.45、式と 0.32
+        ]
+    )
+    return QuizGame(
+        words,
+        mat,
+        seed_problems=[("上院", "下院")],
+        rng=random.Random(0),
+        min_similarity=0.0,
+        accept_margin=0.12,
+        hub_limit=5,
+        common_limit=5,
+        top_word_limit=5,
+        min_answer_rank=0,
+        exclude_ascii=False,
+        kanji2_only=False,
+    )
+
+
+def test_neighbour_answer_is_accepted(alt_quiz):
+    problem = alt_quiz.new_problem(1)
+    assert problem.top_word == "両院"
+    # 上級は式のベクトルには 0.53 しか届かないが、上院の近傍にはある。
+    assert alt_quiz.evaluate(1, "上層").correct is False
+    assert alt_quiz.evaluate(1, "上級").correct is True
+
+
+def test_neighbour_accept_can_be_disabled(alt_quiz):
+    alt_quiz.alt_neighbour_k = 0
+    alt_quiz.new_problem(1)
+    assert alt_quiz.evaluate(1, "上級").correct is False
+
+
+def test_state_file_keeps_recent_across_restarts(words, mat, tmp_path):
+    state = tmp_path / "state.json"
+    options = dict(
+        seed_problems=[("a", "b"), ("x", "y")],
+        rng=random.Random(0),
+        hub_limit=1,
+        common_limit=1,
+        top_word_limit=8,
+        exclude_ascii=False,
+        kanji2_only=False,
+        state_path=state,
+    )
+    first_game = QuizGame(words, mat, **options)
+    first = first_game.new_problem(7)
+    assert first.terms == ("a", "b")
+
+    # 再起動しても最近の式と問番号が残り、同じ式から始まらない。
+    second_game = QuizGame(words, mat, **options)
+    second = second_game.new_problem(7)
+    assert second.number == 2
+    assert second.terms != first.terms
+
+
+def test_state_file_can_be_omitted(words, mat):
+    game = QuizGame(
+        words,
+        mat,
+        seed_problems=[("a", "b")],
+        rng=random.Random(0),
+        hub_limit=1,
+        common_limit=1,
+        top_word_limit=8,
+        exclude_ascii=False,
+        kanji2_only=False,
+    )
+    assert game.new_problem(1).terms == ("a", "b")

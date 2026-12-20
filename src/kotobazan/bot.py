@@ -5,6 +5,7 @@ import logging
 import os
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import discord
 from discord.ext import commands
@@ -290,13 +291,16 @@ def main() -> None:
     operators = tuple(
         op for op in os.environ.get("QUIZ_OPERATORS", "+-") if op in "+-"
     ) or ("+",)
-    quiz = QuizGame(words, mat, operators=operators)
+    # 出題の重複防止のため、最近の式と問番号をファイルに残す。
+    state_path = Path(os.environ.get("QUIZ_STATE_PATH", "data/quiz_state.json"))
+    quiz = QuizGame(words, mat, operators=operators, state_path=state_path)
     log.info(
         "クイズ設定: 演算子 %s / 似ている度の下限 %.2f / 上限からの許容幅 %.2f",
         "".join(operators),
         quiz.min_similarity,
         quiz.accept_margin,
     )
+    log.info("出題の状態: %s", state_path)
 
     token = os.environ.get("DISCORD_TOKEN", "").strip()
     if not token:
