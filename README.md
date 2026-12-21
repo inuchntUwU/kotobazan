@@ -210,6 +210,13 @@ cp .env.example .env
 
 **A. 出来上がったモデルを置く**（配布物を使う場合）
 
+Hugging Face で配布しています（どちらも CC BY-SA 4.0）。
+
+- [inuchntUwU/kotobazan-kanji2](https://huggingface.co/inuchntUwU/kotobazan-kanji2) —
+  ゲーム用（漢字2文字 20,000 語、23 MB）
+- [inuchntUwU/kotobazan-wiki-1m-tuned](https://huggingface.co/inuchntUwU/kotobazan-wiki-1m-tuned) —
+  元の学習モデル（31.3 万語の `wiki_ja.kv` と、Bot 用の 50,000 語、463 MB）
+
 `words.json` と `matrix.npy` を `data/wiki_kanji2/` に置くだけです。
 
 **B. 学習済みベクトルから辞書だけ作り直す**（数秒）
@@ -516,6 +523,8 @@ ssh pi 'cd ~/services/kotobazan && python3 -m venv .venv && .venv/bin/pip instal
 
 - いまのモデルの元データ: 日本語 Wikipedia（`wikimedia/wikipedia` 20231101.ja）、
   **CC BY-SA 4.0**。作ったモデルはその派生物として同じライセンスで扱うのが筋です
+- 配布モデル: [Hugging Face のコレクション](https://huggingface.co/collections/inuchntUwU/kotobazan-6b28d8d9b00bd45ef8a97b76)
+  にまとめています（`kotobazan-kanji2` と `kotobazan-wiki-1m-tuned`）
 - 生成・評価スクリプト: このリポジトリ（MIT、<https://github.com/inuchntUwU/kotobazan>）
 - 旧モデル: chiVe v1.3 mc90（Copyright (c) 2024 Works Applications Co., Ltd.、
   Apache License 2.0）。配布元 <https://github.com/WorksApplications/chiVe>
