@@ -153,6 +153,7 @@ v = 正規化((A - B) + c)
 
 ```
 config/config.toml     設定（モデルのパス）
+requirements.txt       Bot 実行に必要な外部ライブラリとバージョン
 src/kotobazan/
   bot.py               Discord の入口（/quiz、/answer、/help、投稿の拾い上げ）
   quiz.py              問題の自動生成・答えの判定（Discord 非依存）
@@ -179,13 +180,27 @@ chiVe からの変換（`scripts/build_model.py`）と stoplist の後付け
 
 ## セットアップ
 
-Python 3.11 以上が必要です（3.13/3.14 で動作確認）。
+Python 3.11 以上が必要です（3.13/3.14 で動作確認、`requirements.txt` の固定バージョンは Python 3.12 以上向け）。
+
+**pip を使う場合（`requirements.txt`）:**
+
+```bash
+cd kotobazan
+python -m venv .venv
+source .venv/bin/activate   # Windows (PowerShell): .venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+pip install --no-deps -e .
+```
+
+**uv を使う場合（開発・テストツール込み）:**
 
 ```bash
 cd kotobazan
 uv venv .venv
 uv pip install --python .venv/bin/python -e ".[dev]"
 ```
+
+モデルを一から学習する（`build_model.py`）場合のみ、追加依存（`pip install -e ".[build]"`）が必要です。
 
 ### 1. Discord Bot の準備
 

@@ -1,0 +1,5 @@
+# Bot 本体の実行に必要な外部ライブラリ（Python 3.13 で動作確認済みのバージョン）
+# モデル学習 (build_model.py) やテスト用のパッケージは pyproject.toml の [build] / [dev] を参照
+discord.py==2.7.1
+numpy==2.5.5
+python-dotenv==1.2.4
