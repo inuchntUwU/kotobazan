@@ -179,7 +179,7 @@ chiVe からの変換（`scripts/build_model.py`）と stoplist の後付け
 
 ## セットアップ
 
-Python 3.11 以上が必要です（開発機は 3.13/3.14、Pi は 3.13）。
+Python 3.11 以上が必要です（3.13/3.14 で動作確認）。
 
 ```bash
 cd kotobazan
@@ -498,26 +498,6 @@ Bot のコードは触りません。次のどちらかを用意して、`config
 - 同名の相槌（`了解` `確認` など）も2文字熟語なので、雑談中に 💦 が付くことがあります
 - 旧ゲーム（お題当て）のコードは削除しました。必要なら `legacy-game` ブランチに
   残っています（`git switch legacy-game`）
-
-## Raspberry Pi 4B で動かす
-
-`ssh pi` の共用サーバーに置く場合の例です（systemd 登録は sudo が必要なので本人が行います）。
-
-```bash
-# 開発機から
-ssh pi 'mkdir -p ~/services/kotobazan'
-rsync -av --exclude .venv --exclude .git --exclude data ./ pi:~/services/kotobazan/
-rsync -av data/wiki_kanji2/ pi:~/services/kotobazan/data/wiki_kanji2/
-ssh pi 'cd ~/services/kotobazan && python3 -m venv .venv && .venv/bin/pip install -e .'
-```
-
-`~/services/kotobazan/.env` に `DISCORD_TOKEN` を置いて起動します。
-共用機なので systemd の drop-in で `CPUWeight` / `MemoryMax` / `TasksMax` を付けてください
-（例: `MemoryMax=512M`、`TasksMax=64`）。
-
-`ssh pi` の設定が壊れて `Bad owner or permissions on .../ssh_config.d/...` になる場合は、
-`ssh -F /dev/null -i ~/.ssh/id_ed25519_pi inuchnt@<Pi の IP>` で回避できます
-（rsync が無い環境では `tar -czf - . | ssh ... 'tar -xzf - -C 転送先'` でも可）。
 
 ## ライセンス・出典
 
