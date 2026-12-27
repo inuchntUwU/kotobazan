@@ -15,7 +15,7 @@ import os
 import random
 import re
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -69,6 +69,13 @@ ALT_MIN_NEIGHBOUR_SIMILARITY = 0.40  # A と答えのコサインの下限
 ALT_MIN_EXPRESSION_SIMILARITY = 0.35  # 式のベクトルと答えのコサインの下限
 # 近傍で受理するのは、式のどちらかの語と漢字を共有する語だけ（家族の見た目を保つ）。
 ALT_REQUIRES_SHARED_KANJI = True
+
+# 4択のダミー選択肢（ちょいムズ）の調整値。
+# 正解ラインのすぐ下だと「これも正解では？」になりやすいので少し離した帯域を優先する。
+CHOICE_COUNT = 4
+CHOICE_DISTRACTOR_MARGIN = 0.05
+CHOICE_MIN_SIMILARITY = 0.30
+CHOICE_POOL_SIZE = 24
 
 # 英字・数字を含む語（First, 10th, JST など）は出題に使わない。
 _ASCII_RE = re.compile(r"[A-Za-z0-9]")
@@ -133,6 +140,13 @@ class AlreadySolvedError(QuizError):
         super().__init__("この問題はもう解けたよ。`/quiz` で次の問題を出してね。")
 
 
+class AlreadyFailedError(QuizError):
+    def __init__(self) -> None:
+        super().__init__(
+            "この問題はもう外してしまったよ。ほかの人の挑戦か次の `/quiz` を待ってね。"
+        )
+
+
 class UnknownAnswerWordsError(QuizError):
     def __init__(self, words: list[str]) -> None:
         self.words = words
@@ -160,10 +174,16 @@ class ActiveProblem:
     operator: str = "+"
     attempts: int = 0
     solved: bool = False
+    choices: tuple[str, ...] = ()
+    failed_user_ids: set[int] = field(default_factory=set)
 
     @property
     def display(self) -> str:
         return f"{self.terms[0]} {self.operator} {self.terms[1]}"
+
+    @property
+    def is_multiple_choice(self) -> bool:
+        return bool(self.choices)
 
 
 @dataclass(frozen=True)
@@ -255,7 +275,9 @@ class QuizGame:
         self._load_state()
 
     # --- 問題の生成 -------------------------------------------------------
-    def new_problem(self, guild_id: int) -> ActiveProblem:
+    def new_problem(
+        self, guild_id: int, *, multiple_choice: bool = False
+    ) -> ActiveProblem:
         """その guild の新しい問題を作って保持する。"""
         with self._lock:
             number = self._numbers.get(guild_id, 0) + 1
@@ -263,11 +285,87 @@ class QuizGame:
             recent = self._recent.setdefault(guild_id, [])
             operator, terms = self._choose_problem(guild_id, number)
             problem = self._make_problem(number, terms, operator)
+            if multiple_choice:
+                problem.choices = self._build_choices(problem)
             self._problems[guild_id] = problem
             recent.append(tuple(sorted(terms)))
             del recent[:-30]
             self._save_state()
             return problem
+
+    def _build_choices(self, problem: ActiveProblem) -> tuple[str, ...]:
+        """正解 1 語 + ちょいムズなダミー 3 語をシャッフルして返す。"""
+        needed = CHOICE_COUNT - 1
+        sims = self._scores(problem)
+        for term in problem.terms:
+            index = self.word_index.get(term)
+            if index is not None:
+                sims[index] = -np.inf
+        top_index = self.word_index.get(problem.top_word)
+        if top_index is not None:
+            sims[top_index] = -np.inf
+
+        order = np.argsort(-sims)
+        upper = problem.accept_similarity - CHOICE_DISTRACTOR_MARGIN
+        primary_pool: list[str] = []
+        for raw_idx in order:
+            idx = int(raw_idx)
+            sim = float(sims[idx])
+            if not np.isfinite(sim) or sim < CHOICE_MIN_SIMILARITY:
+                break
+            if sim >= upper:
+                continue
+            word = self.words[idx]
+            if not self._answer_ok(word) or not self._answer_rank_ok(idx):
+                continue
+            if self._neighbour_accept(problem, word, sim):
+                continue
+            primary_pool.append(word)
+            if len(primary_pool) >= CHOICE_POOL_SIZE:
+                break
+
+        if len(primary_pool) >= needed:
+            distractors = self._rng.sample(primary_pool, needed)
+        else:
+            distractors = list(primary_pool)
+            picked = set(distractors)
+            # 優先帯域で 3 語集まらないときは、頻度制限とマージンを緩めて補完する。
+            for raw_idx in order:
+                if len(distractors) >= needed:
+                    break
+                idx = int(raw_idx)
+                sim = float(sims[idx])
+                if not np.isfinite(sim):
+                    break
+                if sim >= problem.accept_similarity - SIMILARITY_EPSILON:
+                    continue
+                word = self.words[idx]
+                if word in picked or not self._answer_ok(word):
+                    continue
+                if self._neighbour_accept(problem, word, sim):
+                    continue
+                distractors.append(word)
+                picked.add(word)
+
+            # 極小の辞書（テスト用など）向けの最終フォールバック。
+            for raw_idx in order:
+                if len(distractors) >= needed:
+                    break
+                idx = int(raw_idx)
+                if not np.isfinite(float(sims[idx])):
+                    break
+                word = self.words[idx]
+                if word in picked:
+                    continue
+                distractors.append(word)
+                picked.add(word)
+
+        if len(distractors) < needed:
+            raise QuizError("4択の選択肢を作れませんでした。")
+
+        choices = [problem.top_word, *distractors]
+        self._rng.shuffle(choices)
+        return tuple(choices)
 
     def reveal(self, guild_id: int) -> ActiveProblem:
         """答えを開いて、その問題を終わりにする（もう答えられない）。"""
@@ -620,6 +718,41 @@ class QuizGame:
                 problem.solved = True
             return AnswerOutcome(
                 answer=text.strip(),
+                similarity=similarity,
+                correct=correct,
+                attempts=problem.attempts,
+                top_word=problem.top_word,
+                top_similarity=problem.top_similarity,
+                accept_similarity=problem.accept_similarity,
+            )
+
+    def evaluate_choice(
+        self, guild_id: int, user_id: int, choice: str
+    ) -> AnswerOutcome:
+        """4択問題の選択を判定する。外したユーザーはその問題に再挑戦できない。"""
+        with self._lock:
+            problem = self._problems.get(guild_id)
+            if problem is None:
+                raise NoActiveProblemError()
+            if problem.solved:
+                raise AlreadySolvedError()
+            if not problem.is_multiple_choice:
+                raise QuizError("この問題は4択ではありません。")
+            if user_id in problem.failed_user_ids:
+                raise AlreadyFailedError()
+            if choice not in problem.choices:
+                raise QuizError("その選択肢はこの問題にありません。")
+
+            index = self.word_index[choice]
+            similarity = float(self.mat[index] @ problem.vector)
+            problem.attempts += 1
+            correct = choice == problem.top_word
+            if correct:
+                problem.solved = True
+            else:
+                problem.failed_user_ids.add(user_id)
+            return AnswerOutcome(
+                answer=choice,
                 similarity=similarity,
                 correct=correct,
                 attempts=problem.attempts,

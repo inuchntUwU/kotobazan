@@ -8,8 +8,13 @@ import numpy as np
 
 from kotobazan import bot as bot_module
 from kotobazan.bot import (
+    QUIZ_MODE_CHOICE,
+    QUIZ_MODE_FREE,
+    ChoiceButton,
+    ChoiceQuizView,
     format_problem,
     format_reveal,
+    handle_choice_click,
     handle_quiz,
     handle_reveal,
     send_help,
@@ -22,6 +27,7 @@ class FakeResponse:
     def __init__(self) -> None:
         self.deferred = 0
         self.sent: list[tuple[str, bool]] = []
+        self.edited_views: list[object] = []
 
     async def defer(self, **kwargs) -> None:
         self.deferred += 1
@@ -29,18 +35,34 @@ class FakeResponse:
     async def send_message(self, content=None, ephemeral=False, **kwargs) -> None:
         self.sent.append((content, ephemeral))
 
+    async def edit_message(self, *, view=None, **kwargs) -> None:
+        self.edited_views.append(view)
+
+
+class FakeSentMessage:
+    def __init__(self, message_id: int = 100) -> None:
+        self.id = message_id
+        self.edited_views: list[object] = []
+
+    async def edit(self, *, view=None, **kwargs) -> None:
+        self.edited_views.append(view)
+
 
 class FakeFollowup:
     def __init__(self) -> None:
         self.sent: list[tuple[str, bool]] = []
+        self.views: list[object] = []
 
-    async def send(self, content=None, ephemeral=False, **kwargs) -> None:
+    async def send(self, content=None, ephemeral=False, view=None, **kwargs):
         self.sent.append((content, ephemeral))
+        self.views.append(view)
+        return FakeSentMessage()
 
 
 class FakeInteraction:
-    def __init__(self, guild_id: int | None = 1) -> None:
+    def __init__(self, guild_id: int | None = 1, user_id: int = 42) -> None:
         self.guild = SimpleNamespace(id=guild_id) if guild_id is not None else None
+        self.user = SimpleNamespace(id=user_id, mention=f"<@{user_id}>")
         self.response = FakeResponse()
         self.followup = FakeFollowup()
 
@@ -215,7 +237,13 @@ def test_command_metadata():
     quiz_command = instance.tree.get_command("quiz")
     assert quiz_command is not None
     assert quiz_command.name == "quiz"
-    assert quiz_command.parameters == []
+    assert [p.name for p in quiz_command.parameters] == ["mode"]
+    mode_param = quiz_command.parameters[0]
+    assert mode_param.default == QUIZ_MODE_FREE
+    assert [(c.name, c.value) for c in mode_param.choices] == [
+        ("自由入力", QUIZ_MODE_FREE),
+        ("4択", QUIZ_MODE_CHOICE),
+    ]
 
     answer_command = instance.tree.get_command("answer")
     assert answer_command is not None
@@ -368,3 +396,87 @@ def test_channel_window_closes_after_limit():
     )
 
     assert closed is True
+
+
+# --- 4択モード --------------------------------------------------------------
+
+
+def test_quiz_choice_mode_posts_view_with_four_buttons():
+    quiz = make_quiz()
+    itx = FakeInteraction()
+    views: dict[int, ChoiceQuizView] = {}
+
+    async def run():
+        await handle_quiz(itx, quiz, mode=QUIZ_MODE_CHOICE, active_views=views)
+
+    asyncio.run(run())
+
+    content, ephemeral = itx.followup.sent[0]
+    assert ephemeral is False
+    assert "第1問（4択）" in content
+    assert "a + b = ?" in content
+    view = itx.followup.views[0]
+    assert isinstance(view, ChoiceQuizView)
+    buttons = [c for c in view.children if isinstance(c, ChoiceButton)]
+    assert len(buttons) == 4
+    assert 1 in views
+
+
+def test_choice_click_flow_miss_retry_block_and_other_user_wins():
+    quiz = make_quiz()
+    views: dict[int, ChoiceQuizView] = {}
+
+    async def run():
+        itx = FakeInteraction(user_id=1)
+        await handle_quiz(itx, quiz, mode=QUIZ_MODE_CHOICE, active_views=views)
+        view = views[1]
+        problem = quiz.current_problem(1)
+        wrong = next(c for c in problem.choices if c != problem.top_word)
+
+        # ユーザー 10 がハズレを押す → 本人だけに通知、ボタンはまだ有効。
+        miss_itx = FakeInteraction(user_id=10)
+        solved = await handle_choice_click(miss_itx, quiz, view, wrong)
+        assert solved is False
+        assert len(miss_itx.response.sent) == 1
+        assert miss_itx.response.sent[0][1] is True
+        assert "ハズレ" in miss_itx.response.sent[0][0]
+        assert all(not c.disabled for c in view.children)
+
+        # 同じユーザー 10 がもう一度押す → 拒否される。
+        retry_itx = FakeInteraction(user_id=10)
+        solved = await handle_choice_click(retry_itx, quiz, view, problem.top_word)
+        assert solved is False
+        assert retry_itx.response.sent[0][1] is True
+        assert "もう外してしまった" in retry_itx.response.sent[0][0]
+
+        # 別のユーザー 20 が正解を押す → ボタン無効化＆公開で正解発表。
+        win_itx = FakeInteraction(user_id=20)
+        solved = await handle_choice_click(win_itx, quiz, view, problem.top_word)
+        assert solved is True
+        assert len(win_itx.response.edited_views) == 1
+        assert all(c.disabled for c in view.children)
+        assert len(win_itx.followup.sent) == 1
+        msg, ephemeral = win_itx.followup.sent[0]
+        assert ephemeral is False
+        assert "<@20>" in msg
+        assert "正解" in msg
+
+    asyncio.run(run())
+
+
+def test_reveal_closes_active_choice_view():
+    quiz = make_quiz()
+    views: dict[int, ChoiceQuizView] = {}
+
+    async def run():
+        itx = FakeInteraction()
+        await handle_quiz(itx, quiz, mode=QUIZ_MODE_CHOICE, active_views=views)
+        view = views[1]
+        reveal_itx = FakeInteraction()
+        opened = await handle_reveal(reveal_itx, quiz, active_views=views)
+        assert opened is True
+        assert 1 not in views
+        assert all(c.disabled for c in view.children)
+        assert len(view.message.edited_views) == 1
+
+    asyncio.run(run())

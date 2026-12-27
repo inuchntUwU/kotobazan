@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from kotobazan.quiz import (
+    AlreadyFailedError,
     AlreadySolvedError,
     AnswerFormatError,
     NoActiveProblemError,
@@ -499,3 +500,49 @@ def test_state_file_can_be_omitted(words, mat):
         kanji2_only=False,
     )
     assert game.new_problem(1).terms == ("a", "b")
+
+
+def test_multiple_choice_problem_builds_four_unique_choices(quiz):
+    problem = quiz.new_problem(1, multiple_choice=True)
+    assert problem.is_multiple_choice is True
+    assert len(problem.choices) == 4
+    assert len(set(problem.choices)) == 4
+    assert problem.top_word in problem.choices
+    assert problem.terms[0] not in problem.choices
+    assert problem.terms[1] not in problem.choices
+    # near は正解ライン以上（0.95 >= 0.88）なのでダミーに選ばれない。
+    assert "near" not in problem.choices
+
+
+def test_multiple_choice_blocks_failed_user_but_allows_others(quiz):
+    problem = quiz.new_problem(1, multiple_choice=True)
+    wrong = next(c for c in problem.choices if c != problem.top_word)
+
+    miss = quiz.evaluate_choice(1, 100, wrong)
+    assert miss.correct is False
+    assert miss.answer == wrong
+    assert problem.solved is False
+
+    # 外した本人は同じ問題にもう答えられない。
+    with pytest.raises(AlreadyFailedError):
+        quiz.evaluate_choice(1, 100, problem.top_word)
+
+    # 別のユーザーならそのまま挑戦して正解できる。
+    hit = quiz.evaluate_choice(1, 200, problem.top_word)
+    assert hit.correct is True
+    assert hit.answer == problem.top_word
+    assert problem.solved is True
+
+    # 正解後は誰も答えられない。
+    with pytest.raises(AlreadySolvedError):
+        quiz.evaluate_choice(1, 300, problem.top_word)
+
+
+def test_evaluate_choice_rejects_free_problem_and_unknown_choice(quiz):
+    quiz.new_problem(1)
+    with pytest.raises(QuizError):
+        quiz.evaluate_choice(1, 100, "c")
+
+    quiz.new_problem(1, multiple_choice=True)
+    with pytest.raises(QuizError):
+        quiz.evaluate_choice(1, 100, "a")
